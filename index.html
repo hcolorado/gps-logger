@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<!-- Pagina del logger, version 1.5 (20-nov-2026). 1.5: motivo 'sin_fix' (ultimo punto conocido cuando no hay GPS). Historial: 1.0 descarga, CSV, KML, ventanas, LoRa; 1.1 nombre VEH-NN;
+<!-- Pagina del logger, version 1.6 (27-nov-2026). 1.6: bitacora de bateria con voltaje minimo (firmware 2.7). 1.5: motivo 'sin_fix' (ultimo punto conocido cuando no hay GPS). Historial: 1.0 descarga, CSV, KML, ventanas, LoRa; 1.1 nombre VEH-NN;
      1.2 mensajes detallados de SETID; 1.3 tarjeta de bateria y bitacora; 1.4 motivos 'descartado' y 'salto', contador de
      descartes y version visible. Recomendada con firmware 2.4. -->
 <meta charset="utf-8">
@@ -93,7 +93,7 @@ progress{width:100%}
 </main>
 
 <script>
-const PAG_VER='1.5',PAG_FECHA='20-nov-2026',FW_MIN='2.6';
+const PAG_VER='1.6',PAG_FECHA='27-nov-2026',FW_MIN='2.7';
 const SVC='a1c20001-5b7e-4d3a-9c11-7e5f0a6b2d10',
   U=n=>'a1c2000'+n+'-5b7e-4d3a-9c11-7e5f0a6b2d10';
 const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
@@ -169,7 +169,7 @@ async function conectar(){
 async function info(){
   const p=(await cmd('INFO',resp('INFO'))).split(',');
   if(p[0]!=='INFO')return;
-  $('ver').textContent='Página v'+PAG_VER+' ('+PAG_FECHA+') · firmware del equipo '+p[6]+(parseFloat(p[6])<parseFloat(FW_MIN)?' — anterior a '+FW_MIN+': sin los motivos nuevos (descartado, salto, sin_fix)':' — compatible');
+  $('ver').textContent='Página v'+PAG_VER+' ('+PAG_FECHA+') · firmware del equipo '+p[6]+(parseFloat(p[6])<parseFloat(FW_MIN)?' — anterior a '+FW_MIN+': sin voltaje mínimo en la bitácora de batería':' — compatible');
   const loc=+p[3]?new Date((+p[3]-6*3600)*1000).toISOString().slice(0,16).replace('T',' '):'sin hora';
   $('inf').textContent='Registros en placa: '+p[1]+' | Flash libre: '+Math.round(p[2]/1024)+' KB | Hora placa: '+loc+' | '+(p[4]==='mov'?'en movimiento':'detenido')+' | Fix GPS: '+(p[5]==='1'?'sí':'no')+' | FW '+p[6];
   if(p[7]!==undefined){const t=textoBat(+p[7]);$('inf').insertAdjacentHTML('beforeend',' | '+t);$('batTxt').innerHTML=t}
@@ -324,11 +324,11 @@ async function descargarBat(){
       if(r[0]!=='BAT')throw new Error(r.join(','));
       total=+r[1];const n=+r[3];
       if(+r[2]!==desde||!(n>0))break;
-      (r[4]||'').split(';').filter(Boolean).forEach(e=>{const[m,v]=e.split(':');f.push([m*60,+v])});
+      (r[4]||'').split(';').filter(Boolean).forEach(e=>{const[m,v,n]=e.split(':');f.push([m*60,+v,+n||0])});
       desde+=n;$('batRes').textContent='Descargando '+desde+' de '+total+'...'}
     if(!f.length){$('batRes').textContent='La bitácora está vacía (se anota solo con hora GPS y divisor conectado).';return}
     const L=u=>new Date((u-6*3600)*1000).toISOString().slice(0,19).replace('T',' ');
-    batCsv='utc,hora_local,mV,pct\n'+f.map(([u,v])=>[new Date(u*1000).toISOString().slice(0,19)+'Z',L(u),v,pct(v/1000)].join(',')).join('\n')+'\n';
+    batCsv='utc,hora_local,mV,mV_min,pct\n'+f.map(([u,v,n])=>[new Date(u*1000).toISOString().slice(0,19)+'Z',L(u),v,n||'',pct(v/1000)].join(',')).join('\n')+'\n';
     const a=f[0],b=f[f.length-1],h=(b[0]-a[0])/3600;
     $('batRes').innerHTML='<span class="ok">'+f.length+' anotaciones</span> del '+L(a[0]).slice(0,16)+' al '+L(b[0]).slice(0,16)+' | de '+(a[1]/1000).toFixed(2)+' V a '+(b[1]/1000).toFixed(2)+' V'+(h>=1?' | ritmo ~'+Math.round((a[1]-b[1])/h)+' mV/h':'');
     $('bBatSha').disabled=false;
