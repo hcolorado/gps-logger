@@ -113,13 +113,14 @@ body.fullscreen-mode #bSalirFull,body.fullscreen-mode #bCenFull{display:flex!imp
 <body>
 <main>
 <h1 id="tit">CENTRAL GPS 3.0</h1>
-<div id="ver" class="m" style="margin:0 0 14px">Página v1.8 · Compatible con Firmware v1.0</div>
+<div id="ver" class="m" style="margin:0 0 14px">Página v1.9 · Compatible con Firmware v1.0</div>
 
 <div class="c">
   <button id="bCon">Conectar a Central 3.0</button>
   <button id="bDesc" class="d" hidden onclick="desconectar()">Desconectar</button>
   <button id="bDemo" class="s">Modo Demo</button>
   <button id="bCen" class="s">Centrar mapa</button>
+  <button id="bGps" class="s">GPS Teléfono</button>
   <button id="bFull" class="s" onclick="toggleFullscreen()">Pantalla Completa</button>
   <div id="est" class="m" style="margin-top:8px">Desconectado (PIN por defecto: 162638)</div>
 </div>
@@ -142,13 +143,14 @@ body.fullscreen-mode #bSalirFull,body.fullscreen-mode #bCenFull{display:flex!imp
 </main>
 
 <script>
-const PAG_VER='1.8',PAG_FECHA='19-nov-2026',FW_MIN='1.0';
+const PAG_VER='1.9',PAG_FECHA='13-dic-2026',FW_MIN='1.0';
 const SVC='a1c30001-5b7e-4d3a-9c11-7e5f0a6b2d10',U=n=>'a1c3000'+n+'-5b7e-4d3a-9c11-7e5f0a6b2d10';
 const $=id=>document.getElementById(id),enc=new TextEncoder(),dec=new TextDecoder();
 const R=6371000,rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI,CARD=['N','NE','E','SE','S','SO','O','NO'];
 const COL=['#00e5ff','#00e676','#ffaa00','#ff3d71','#d946ef','#8b5cf6','#38bdf8','#f43f5e'];
 let dev,chC,chE,me=null,heading=null,demoT=null,gpsOn=false,map=null,mMe,fit=true,V={},sel=null,auto=true;
 let manualDisconnect=false,conectando=false;
+let gpsWatchId=null,gpsRetryT=null,gpsStallT=null,gpsHighAcc=true,gpsErr=null,gpsDenied=false;
 
 $('cardHud').onclick=()=>{
   if(document.body.classList.contains('fullscreen-mode')){
@@ -278,7 +280,12 @@ function refresh(){
   $('pos').textContent=nom(o.d)+': '+o.pos[0].toFixed(6)+', '+o.pos[1].toFixed(6)+' | hora local '+hl;
   const q=o.rssi>-90?'ok':(o.rssi>-110?'wn':'er');
   $('sen').innerHTML='<span class="'+q+'">'+o.rssi+' dBm</span> | SNR '+o.snr+' dB';
-  if(!me)return;
+  if(!me){
+    $('dist').textContent='--';
+    $('rum').textContent='Rumbo: --';
+    $('rel').textContent=gpsErr?('GPS tel: '+gpsErr):'Sin GPS del teléfono (toca GPS Teléfono)';
+    return;
+  }
   const d=dist(me[0],me[1],o.pos[0],o.pos[1]),b=brg(me[0],me[1],o.pos[0],o.pos[1]);
   $('dist').textContent=fmtD(d);
   $('rum').textContent='Rumbo: '+Math.round(b)+'° '+CARD[Math.round(b/45)%8];
@@ -303,14 +310,97 @@ setInterval(()=>{
   chips();
 },1000);
 
-function iniciarGPS(){
-  if(gpsOn||!navigator.geolocation)return;gpsOn=true;
-  navigator.geolocation.watchPosition(p=>{
-    me=[p.coords.latitude,p.coords.longitude];
-    if(p.coords.heading!=null&&!isNaN(p.coords.heading)&&(p.coords.speed||0)>2)heading=p.coords.heading;
-    $('yo').textContent='Tu posición: '+me[0].toFixed(5)+', '+me[1].toFixed(5)+' (±'+Math.round(p.coords.accuracy)+' m)';
-    refresh()},
-    e=>{$('yo').textContent='Sin GPS del teléfono: '+e.message;gpsOn=false},{enableHighAccuracy:true,maximumAge:2000});
+function detenerGPS(){
+  if(gpsWatchId!=null&&navigator.geolocation){
+    try{navigator.geolocation.clearWatch(gpsWatchId)}catch(e){}
+  }
+  gpsWatchId=null;gpsOn=false;
+  if(gpsRetryT){clearTimeout(gpsRetryT);gpsRetryT=null}
+  if(gpsStallT){clearTimeout(gpsStallT);gpsStallT=null}
+}
+function onGpsPos(p){
+  gpsErr=null;gpsDenied=false;
+  if(gpsRetryT){clearTimeout(gpsRetryT);gpsRetryT=null}
+  if(gpsStallT){clearTimeout(gpsStallT);gpsStallT=null}
+  me=[p.coords.latitude,p.coords.longitude];
+  if(p.coords.heading!=null&&!isNaN(p.coords.heading)&&(p.coords.speed||0)>2)heading=p.coords.heading;
+  $('yo').textContent='Tu posición: '+me[0].toFixed(5)+', '+me[1].toFixed(5)+' (±'+Math.round(p.coords.accuracy)+' m)';
+  if($('bGps'))$('bGps').textContent='GPS OK';
+  refresh();
+}
+function onGpsErr(e,fromWatch){
+  const code=e&&e.code;
+  const msg=(e&&e.message)||'sin respuesta';
+  gpsErr=code===1?'permiso denegado':code===2?'sin señal':code===3?'tiempo agotado':msg;
+  log('GPS tel ('+(gpsHighAcc?'fino':'rápido')+'): '+gpsErr+(code?' ['+code+']':''));
+  if(!me)$('yo').textContent='Sin GPS del teléfono: '+gpsErr;
+  if(code===1){
+    gpsDenied=true;
+    detenerGPS();
+    if($('bGps'))$('bGps').textContent='Activar GPS';
+    refresh();
+    return;
+  }
+  if(fromWatch){
+    detenerGPS();
+    gpsHighAcc=!gpsHighAcc;
+    gpsRetryT=setTimeout(()=>iniciarGPS(false),5000);
+  }
+  refresh();
+}
+function iniciarGPS(manual){
+  if(!navigator.geolocation){
+    gpsErr='no soportado';
+    $('yo').textContent='Sin GPS del teléfono: navegador sin Geolocation.';
+    log('GPS tel: navigator.geolocation no disponible');
+    refresh();
+    return;
+  }
+  if(manual){
+    gpsDenied=false;gpsHighAcc=true;gpsErr=null;
+    detenerGPS();
+  }
+  if(gpsOn||gpsDenied)return;
+  gpsOn=true;
+  if(!me)$('yo').textContent='Tu posición: buscando GPS del teléfono...';
+  if($('bGps')&&!me)$('bGps').textContent='Buscando GPS...';
+  log('GPS tel: iniciando ('+(gpsHighAcc?'fino':'rápido')+')...');
+
+  // Etapa 1: posición rápida (Wi-Fi/red o caché <= 60 s) para funcionar incluso bajo techo
+  if(!me){
+    try{
+      navigator.geolocation.getCurrentPosition(
+        onGpsPos,
+        e=>log('GPS rápido: '+((e&&e.message)||'sin respuesta')),
+        {enableHighAccuracy:false,maximumAge:60000,timeout:8000}
+      );
+    }catch(e){}
+  }
+
+  // Etapa 2: seguimiento continuo con timeout explícito (evita bloqueo infinito en iOS/Bluefy)
+  try{
+    gpsWatchId=navigator.geolocation.watchPosition(
+      onGpsPos,
+      e=>onGpsErr(e,true),
+      {enableHighAccuracy:gpsHighAcc,maximumAge:5000,timeout:15000}
+    );
+  }catch(e){
+    gpsOn=false;
+    onGpsErr(e,false);
+    return;
+  }
+
+  // Red de seguridad si WKWebView/Bluefy no dispara ni éxito ni error en 16 s
+  if(!me){
+    gpsStallT=setTimeout(()=>{
+      if(!me&&gpsOn){
+        log('GPS tel: sin respuesta tras 16 s, alternando modo...');
+        detenerGPS();
+        gpsHighAcc=!gpsHighAcc;
+        gpsRetryT=setTimeout(()=>iniciarGPS(false),2000);
+      }
+    },16000);
+  }
 }
 
 let wakeLock=null,pingTimer=null,reconectando=false,ultRxMs=Date.now();
@@ -395,6 +485,7 @@ async function onDisconnect(){
       reconectando=false;
       activarWakeLock();
       iniciarPing();
+      if(!me)iniciarGPS(false);
       return;
     }catch(e){log('Fallo reconexión '+i+': '+e.message)}
   }
@@ -417,7 +508,6 @@ async function conectar(){
   if(conectando)return;
   conectando=true;
   $('bCon').disabled=true;
-  iniciarGPS();
   if(!navigator.bluetooth){
     estado('Abre esta página en Bluefy o Chrome (Web Bluetooth).','er');
     $('bCon').disabled=false;
@@ -452,6 +542,7 @@ async function conectar(){
     $('bDesc').hidden=false;
     activarWakeLock();
     iniciarPing();
+    if(!me)setTimeout(()=>iniciarGPS(false),400);
   }catch(e){
     const m=(e&&(e.message||e.name))||String(e);
     estado('Error: '+m+(dev&&dev.gatt&&!dev.gatt.connected?' (si acabas de poner el PIN o se canceló, toca Conectar otra vez)':''),'er');
@@ -463,7 +554,7 @@ async function conectar(){
 }
 function demo(){
   if(demoT){clearInterval(demoT);demoT=null;$('bDemo').textContent='Demo';return}
-  iniciarGPS();
+  iniciarGPS(false);
   const base=me||[25.6866,-100.3161];if(!me)me=base.slice();
   limpiar();$('bDemo').textContent='Detener demo';
   const S=[1,2,3].map(i=>({d:i,p:[base[0]+0.008*i*(i%2?1:-1),base[1]+0.006*i],a:i*2}));
@@ -471,9 +562,10 @@ function demo(){
     s.a+=(Math.random()-.5)*.8;s.p=[s.p[0]+Math.cos(s.a)*0.0003,s.p[1]+Math.sin(s.a)*0.0003];
     nuevaPos(s.p[0],s.p[1],Math.floor(Date.now()/1000),-60-Math.round(Math.random()*30),9+Math.round(Math.random()*2),s.d)})},2000);
 }
-window.addEventListener('load',cargarLeaflet);
+window.addEventListener('load',()=>{cargarLeaflet();setTimeout(()=>iniciarGPS(false),600)});
 $('bCon').onclick=conectar;$('bDemo').onclick=demo;
-$('bCen').onclick=()=>{fit=true;refresh()};
+$('bGps').onclick=()=>iniciarGPS(true);
+$('bCen').onclick=()=>{fit=true;if(!me)iniciarGPS(true);refresh()};
 </script>
 </body>
 </html>
