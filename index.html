@@ -1,7 +1,10 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<!-- Pagina del logger, version 1.7.1 (11-dic-2026). 1.7.1: hasta 12 ventanas de descarga (firmware 2.9). 1.7 (5-dic-2026): 1.7: el boton Conectar pasa a Desconectar mientras hay conexion. 1.6: bitacora de bateria con voltaje minimo (firmware 2.7). 1.5: motivo 'sin_fix' (ultimo punto conocido cuando no hay GPS). Historial: 1.0 descarga, CSV, KML, ventanas, LoRa; 1.1 nombre VEH-NN;
+<!-- Pagina del logger, version 1.8 (19-dic-2026). 1.8: tabla de porcentaje de bateria basada en la curva medida del pack de 7800 mAh
+     (el porcentaje es el tiempo restante estimado a carga normal, ~90 h en total, y se muestra tambien en horas); advertencia de
+     hundimientos (promedio menos minimo > 200 mV con el voltaje sobre 3.3 V) en la bitacora de bateria, con columna 'alerta' en el
+     CSV; el cuadro Registro ya no corta las lineas largas. 1.7.1 (11-dic-2026): 1.7.1: hasta 12 ventanas de descarga (firmware 2.9). 1.7 (5-dic-2026): 1.7: el boton Conectar pasa a Desconectar mientras hay conexion. 1.6: bitacora de bateria con voltaje minimo (firmware 2.7). 1.5: motivo 'sin_fix' (ultimo punto conocido cuando no hay GPS). Historial: 1.0 descarga, CSV, KML, ventanas, LoRa; 1.1 nombre VEH-NN;
      1.2 mensajes detallados de SETID; 1.3 tarjeta de bateria y bitacora; 1.4 motivos 'descartado' y 'salto', contador de
      descartes y version visible. Recomendada con firmware 2.4. -->
 <meta charset="utf-8">
@@ -24,7 +27,7 @@ input,textarea{font:inherit;width:100%;padding:8px;border-radius:8px;border:1px 
 textarea{font:12px/1.3 ui-monospace,Menlo,monospace;height:140px}
 .m{color:var(--mut);font-size:14px}.ok{color:var(--ok)}.er{color:var(--er)}.wn{color:var(--wn)}
 .row{display:flex;gap:8px;align-items:center}.row>*{flex:1}
-#log{font:12px/1.3 ui-monospace,Menlo,monospace;color:var(--mut);max-height:110px;overflow:auto;white-space:pre-wrap}
+#log{font:12px/1.3 ui-monospace,Menlo,monospace;color:var(--mut);max-height:110px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all}
 progress{width:100%}
 </style>
 </head>
@@ -93,7 +96,7 @@ progress{width:100%}
 </main>
 
 <script>
-const PAG_VER='1.7.1',PAG_FECHA='11-dic-2026',FW_MIN='2.7';
+const PAG_VER='1.8',PAG_FECHA='19-dic-2026',FW_MIN='2.7';
 const SVC='a1c20001-5b7e-4d3a-9c11-7e5f0a6b2d10',
   U=n=>'a1c2000'+n+'-5b7e-4d3a-9c11-7e5f0a6b2d10';
 const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
@@ -314,13 +317,18 @@ $('bLP').onclick=()=>progLora().catch(e=>estado(e.message,'er'));$('bLC').onclic
 $('bId').onclick=()=>cambiarId().catch(e=>estado(e.message,'er'));$('bSha').onclick=compartirCsv;$('bKml').onclick=compartirKml;$('bCon').onclick=alternarCon;$('bDes').onclick=descargar;$('bGua').onclick=guardarCsv;$('bCop').onclick=copiarCsv;
 $('bBor').onclick=borrar;$('bGW').onclick=()=>leerVent().catch(e=>estado(e.message,'er'));$('bSW').onclick=()=>guardarVent().catch(e=>estado(e.message,'er'));
 
-// ---- Batería: porcentaje aproximado (celdas 18650 con poca carga); ajusta la tabla con tu propia curva de descarga
-const PCT=[[4.20,100],[4.10,92],[4.00,82],[3.90,70],[3.80,55],[3.70,38],[3.60,22],[3.50,12],[3.40,6],[3.30,3],[3.00,0]];
+// ---- Batería: porcentaje = tiempo restante estimado a carga normal (~50 mA a 5 V), sobre unas 90 h hasta el apagado.
+// Curva medida con el pack de 7800 mAh (1S3P 18650) en las pruebas de la v2.8 y la v2.9 (voltaje promedio de la bitácora).
+// Para otro tipo de batería, hay que medir su propia curva y cambiar esta tabla.
+const PCT=[[4.15,100],[4.03,87],[3.95,74],[3.83,60],[3.70,47],[3.59,33],[3.48,20],[3.38,11],[3.30,7],[3.15,4],[2.82,2],[2.65,0]];
+const HORAS_TOTAL=90;
 const pct=v=>{if(v>=PCT[0][0])return 100;for(let i=1;i<PCT.length;i++)if(v>=PCT[i][0]){const a=PCT[i-1],b=PCT[i];return Math.round(b[1]+(a[1]-b[1])*(v-b[0])/(a[0]-b[0]))}return 0};
+const horasRest=v=>Math.round(pct(v)*HORAS_TOTAL/100);
+const SAG_MV=200,SAG_V_MIN=3300;     // advertencia: promedio - minimo > 200 mV con el promedio sobre 3.3 V
 function textoBat(mv){
   if(!(mv>=2000))return '<span class="m">Batería: sin medición (divisor no conectado)</span>';
-  const v=mv/1000,c=v<3.5?'er':v<3.7?'wn':'ok';
-  return '<span class="'+c+'">Batería: '+v.toFixed(2)+' V (~'+pct(v)+'%)'+(v<3.5?' — BAJA':'')+'</span>'}
+  const v=mv/1000,c=v<3.48?'er':v<3.6?'wn':'ok';
+  return '<span class="'+c+'">Batería: '+v.toFixed(2)+' V (~'+pct(v)+'%, ~'+horasRest(v)+' h)'+(v<3.48?' — CAMBIAR':'')+'</span>'}
 let batCsv='',batArm=null;
 async function descargarBat(){
   habil(false);$('bBatSha').disabled=true;$('batRes').className='m';
@@ -335,9 +343,11 @@ async function descargarBat(){
       desde+=n;$('batRes').textContent='Descargando '+desde+' de '+total+'...'}
     if(!f.length){$('batRes').textContent='La bitácora está vacía (se anota solo con hora GPS y divisor conectado).';return}
     const L=u=>new Date((u-6*3600)*1000).toISOString().slice(0,19).replace('T',' ');
-    batCsv='utc,hora_local,mV,mV_min,pct\n'+f.map(([u,v,n])=>[new Date(u*1000).toISOString().slice(0,19)+'Z',L(u),v,n||'',pct(v/1000)].join(',')).join('\n')+'\n';
+    const sag=([u,v,n])=>n>0&&v>=SAG_V_MIN&&(v-n)>SAG_MV;
+    batCsv='utc,hora_local,mV,mV_min,pct,alerta\n'+f.map(x=>{const[u,v,n]=x;return [new Date(u*1000).toISOString().slice(0,19)+'Z',L(u),v,n||'',pct(v/1000),sag(x)?'HUNDIMIENTO':''].join(',')}).join('\n')+'\n';
+    const nSag=f.filter(sag).length;
     const a=f[0],b=f[f.length-1],h=(b[0]-a[0])/3600;
-    $('batRes').innerHTML='<span class="ok">'+f.length+' anotaciones</span> del '+L(a[0]).slice(0,16)+' al '+L(b[0]).slice(0,16)+' | de '+(a[1]/1000).toFixed(2)+' V a '+(b[1]/1000).toFixed(2)+' V'+(h>=1?' | ritmo ~'+Math.round((a[1]-b[1])/h)+' mV/h':'');
+    $('batRes').innerHTML='<span class="ok">'+f.length+' anotaciones</span> del '+L(a[0]).slice(0,16)+' al '+L(b[0]).slice(0,16)+' | de '+(a[1]/1000).toFixed(2)+' V a '+(b[1]/1000).toFixed(2)+' V'+(h>=1?' | ritmo ~'+Math.round((a[1]-b[1])/h)+' mV/h':'')+(nSag?' <span class="er">| ADVERTENCIA: '+nSag+' anotación(es) con hundimiento de más de '+SAG_MV+' mV. Revisa el conector y la conexión de la batería.</span>':' <span class="ok">| sin hundimientos</span>');
     $('bBatSha').disabled=false;
   }catch(e){$('batRes').textContent='Falló: '+e.message;$('batRes').className='er'}
   finally{habil(!!(dev&&dev.gatt.connected))}
